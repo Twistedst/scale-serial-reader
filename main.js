@@ -17,7 +17,8 @@ log.info( 'App starting...' );
 
 // Keep a global reference of the window object, if you don't, the window will
 // be closed automatically when the JavaScript object is garbage collected.
-let mainWindow, units, status, port, currentWeight, prevWeight, lastChangeAt;
+let mainWindow, monitorWindow, units, status, port, currentWeight, scaleStatus;
+let lastRawLine, lastPushed;
 
 let windowOptions = {
   center: true,
@@ -27,13 +28,52 @@ let windowOptions = {
   height: 768,
 };
 
-const stableTimer = Number( process.env.stableTimer ) || 1000;
+// Send an entry to the small monitor window (and the log file).
+// kind: 'raw' | 'push' | 'stable' | 'error' | '' (plain)
+const monitorHistory = [];
+let monitorReady     = false;
+
+function monitorLog( text, kind = '', extra = {} ){
+  log.info( text );
+  const entry = { time: Date.now(), text, kind, ...extra };
+  monitorHistory.push( entry );
+  if(monitorHistory.length > 200) monitorHistory.shift();
+  if(monitorReady && monitorWindow && !monitorWindow.isDestroyed()) {
+	monitorWindow.webContents.send( 'monitor-log', entry );
+  }
+}
+
+// The monitor is a testing aid: only shown in DEV/WINDEV, or when SHOW_MONITOR=1.
+const showMonitor = currentEnvironment === 'DEV' || currentEnvironment === 'WINDEV' || process.env.SHOW_MONITOR === '1';
+
+function createMonitorWindow(){
+  if(!showMonitor) return;
+  monitorWindow = new BrowserWindow( {
+	width: 460,
+	height: 340,
+	title: 'Scale Monitor',
+	autoHideMenuBar: true,
+	alwaysOnTop: true,
+	webPreferences: {
+	  preload: path.join( __dirname, 'monitor-preload.js' ),
+	  contextIsolation: true,
+	  nodeIntegration: false,
+	},
+  } );
+  monitorReady = false;
+  monitorWindow.loadFile( path.join( __dirname, 'monitor.html' ) );
+  // Replay anything logged before the window finished loading
+  monitorWindow.webContents.on( 'did-finish-load', () => {
+	monitorReady = true;
+	monitorHistory.forEach( e => monitorWindow.webContents.send( 'monitor-log', e ) );
+  } );
+  monitorWindow.on( 'closed', () => { monitorWindow = null; monitorReady = false; } );
+}
 
 function readLine( line ){
   // log.info( 'Line ' + line );
   
   let parsedLine = '0.000';
-  let stableString;
   //ST,GW,    0.00 lb    -- From the new larger scale
   
   while((m = regex.exec( line )) !== null) {
@@ -43,13 +83,8 @@ function readLine( line ){
 	}
 	units        = m[ 3 ];
 	parsedLine   = m[ 2 ];
-	stableString = m[ 1 ];
+	scaleStatus  = m[ 1 ];
   }
-  
-  // if(stableString !== undefined) {
-  // status = stableString;
-  // }
-  // log.info( "Status ", status );
   
   return parsedLine;
 }
@@ -71,25 +106,36 @@ setInterval( () => isOnline().then( online => {
 	} ), 1000
 );
 
-// Mark the weight stable once it has held the same value for stableTimer ms.
-// Uses wall-clock time so the hold is accurate regardless of interval timing.
-let stableCountdown = setInterval( () => {
-	  // Ignore empty/zero readings ("0.000" from the old scale, "0.00" from the new one)
-	  if(currentWeight && parseFloat( currentWeight ) > 0) {
-		if(currentWeight !== prevWeight) {
-		  log.info( "Current Weight: ", currentWeight );
-		  prevWeight   = currentWeight;
-		  lastChangeAt = Date.now();
-		  status       = 'US';
-		}
-		else if(status !== 'ST' && Date.now() - lastChangeAt >= stableTimer) {
-		  status = 'ST';
-		  log.info( 'STABLE' );
-		}
-	  }
-	}, 10
-);
+// Status comes straight from the scale: a line flagged ST is sent as ST with no
+// extra wait. A zero reading (package removed) is always US so an empty scale is
+// never reported as a stable weight.
+function updateStability(){
+  const isStable = scaleStatus === 'ST' && parseFloat( currentWeight ) > 0;
+  const newStatus = isStable ? 'ST' : 'US';
+  if(newStatus !== status) {
+	monitorLog( isStable ? 'STABLE ' + currentWeight : 'UNSTABLE', isStable ? 'stable' : '' );
+  }
+  status = newStatus;
+}
 
+function pushToPage(){
+  if(!mainWindow || !mainWindow.webContents.getURL().includes( 'tools/weighStation' )) {
+	return;
+  }
+  let code = `if(document.getElementById("weight") !== null){
+                    document.getElementById("weight").value = "${currentWeight}";
+                    document.getElementById("status").innerHTML = "${status}";
+                    document.getElementById("units").innerHTML = "${units}";
+                    };`;
+  mainWindow.webContents.executeJavaScript( code );
+  
+  // Only log to the monitor when what the UI shows actually changes
+  const pushed = `${currentWeight} ${units} ${status}`;
+  if(pushed !== lastPushed) {
+	lastPushed = pushed;
+	monitorLog( `-> UI  ${pushed}`, 'push', { weight: currentWeight, units, status } );
+  }
+}
 
 /** Serial Port Stuff **/
 async function initSerialPort(){
@@ -98,11 +144,11 @@ async function initSerialPort(){
   
   await SerialPort.list().then( ( ports, err ) => {
 	if(err) {
-	  log.error( err.message );
+	  monitorLog( err.message, 'error' );
 	  return;
 	}
 	if(ports.length === 0) {
-	  log.info( 'NO PORTS' )
+	  monitorLog( 'NO PORTS', 'error' );
 	}
 	
 	const scalePort = ports.find( function( port ){
@@ -111,11 +157,11 @@ async function initSerialPort(){
 	
 	if(!scalePort) {
 	  // closeWindow( "Couldn't find a scale."  );
-	  log.error( "Couldn't find a scale." );
+	  monitorLog( "Couldn't find a scale.", 'error' );
 	  return;
 	}
 	
-	log.info( 'Found ' + scalePort.path );
+	monitorLog( 'Found scale on ' + scalePort.path );
 	
 	port = new SerialPort( { path: scalePort.path, baudRate: 9600 } );
 	
@@ -125,28 +171,28 @@ async function initSerialPort(){
 	
 	port.on( 'open', function(){
 	  parser = port.pipe( new ReadlineParser() );
+	  monitorLog( 'Port open, reading at 9600 baud' );
 	  parser.on( 'data', function( data ){
-		currentWeight = readLine( data );
-
-		let code = `if(document.getElementById("weight") !== null){
-                    document.getElementById("weight").value = "${currentWeight}";
-                    document.getElementById("status").innerHTML = "${status}";
-                    document.getElementById("units").innerHTML = "${units}";
-                    };`;
-		
-		if(mainWindow.webContents.getURL().includes( 'tools/weighStation' )) {
-		  mainWindow.webContents.executeJavaScript( code );
+		// Raw lines repeat constantly; only show them when they change
+		if(data !== lastRawLine) {
+		  lastRawLine = data;
+		  monitorLog( 'RX  ' + String( data ).trim(), 'raw' );
 		}
+		currentWeight = readLine( data );
+		// Update status for THIS reading before sending, so a new weight is
+		// never sent alongside the previous reading's ST.
+		updateStability();
+		pushToPage();
 	  } );
 	} );
 	
 	port.on( 'close', function(){
-	  log.info( 'Port has been closed.' );
+	  monitorLog( 'Port has been closed.', 'error' );
 	  closeWindow( 'Lost connection to scale.' );
 	} );
 	
 	port.on( 'error', function( e ){
-	  log.error( e );
+	  monitorLog( 'Port error: ' + (e && e.message ? e.message : e), 'error' );
 	} );
   } );
 }
@@ -156,6 +202,7 @@ async function initSerialPort(){
 function createWindow(){
   // Create the browser window.
   mainWindow = new BrowserWindow( windowOptions );
+  createMonitorWindow();
   
   // When in development environment, open the Redux DevTools Extension and the Chrome DevTools.
   // Need to have the Chrome Extension at the location below.
@@ -181,6 +228,8 @@ function createWindow(){
 	// in an array if your app supports multi windows, this is the time
 	// when you should delete the corresponding element.
 	mainWindow = null;
+	// Closing the main window also closes the monitor so the app can quit
+	if(monitorWindow && !monitorWindow.isDestroyed()) monitorWindow.close();
   } );
   mainWindow.webContents.on( 'did-finish-load', function(){
 	initSerialPort();

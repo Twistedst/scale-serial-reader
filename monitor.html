@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>Scale Monitor</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 12px Consolas, monospace; }
+    #bar { display: flex; align-items: center; gap: 12px; padding: 6px 10px; background: #1c1c1c; border-bottom: 1px solid #333; }
+    #now { font-size: 20px; font-weight: bold; }
+    #state { padding: 1px 8px; border-radius: 3px; font-weight: bold; }
+    .ST { background: #1b5e20; color: #fff; }
+    .US { background: #7a5c00; color: #fff; }
+    button { margin-left: auto; background: #333; color: #ddd; border: 1px solid #555; cursor: pointer; }
+    #log { height: calc(100% - 38px); overflow-y: auto; padding: 4px 10px; box-sizing: border-box; }
+    .row { white-space: pre-wrap; line-height: 1.5; }
+    .t { color: #777; }
+    .raw { color: #888; }
+    .push { color: #6cf; }
+    .stable { color: #7e7; }
+    .error { color: #f66; }
+  </style>
+</head>
+<body>
+  <div id="bar">
+    <span id="now">--</span>
+    <span id="state" class="US">--</span>
+    <button id="clear">Clear</button>
+  </div>
+  <div id="log"></div>
+  <script>
+    const log = document.getElementById( 'log' );
+    const MAX_ROWS = 500;
+
+    document.getElementById( 'clear' ).onclick = () => { log.textContent = ''; };
+
+    window.monitor.onLog( ( e ) => {
+      if(e.weight !== undefined) {
+        document.getElementById( 'now' ).textContent = e.weight + ' ' + (e.units || '');
+        const s = document.getElementById( 'state' );
+        s.textContent = e.status;
+        s.className = e.status;
+      }
+      const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+      const row = document.createElement( 'div' );
+      row.className = 'row ' + (e.kind || '');
+      const t = document.createElement( 'span' );
+      t.className = 't';
+      t.textContent = new Date( e.time ).toLocaleTimeString() + '  ';
+      row.append( t, document.createTextNode( e.text ) );
+      log.appendChild( row );
+      while(log.childElementCount > MAX_ROWS) log.firstChild.remove();
+      if(atBottom) log.scrollTop = log.scrollHeight;
+    } );
+  </script>
+</body>
+</html>
