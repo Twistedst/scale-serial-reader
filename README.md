@@ -15,7 +15,7 @@ The app opens `https://oms.fulfillment.app/` in a window, finds the scale on a s
    ```
 
    For example, `ST,GW,    0.00 lb` gives weight `0.00` and units `lb`.
-4. **Stability:** the app works out stability itself and doesn't trust the scale's `ST`/`US` flag. A non-zero weight that stays unchanged for `stableTimer` ms (default 1000) is marked `ST` (stable). Any change resets it to `US` (unstable).
+4. **Stability:** the scale's own `ST`/`US` flag is used, with no added wait. A line flagged `ST` with a non-zero weight is sent to the page as `ST` immediately; anything else (including a zero reading) is sent as `US`.
 5. **Injection:** on a `tools/weighStation` URL, the app sets these elements on the page:
 
    | Element id | Set to |
@@ -23,6 +23,10 @@ The app opens `https://oms.fulfillment.app/` in a window, finds the scale on a s
    | `weight` (input) | current weight, e.g. `12.40` |
    | `status` | `ST` or `US` |
    | `units`  | `lb` / `kg` |
+
+### Monitor window
+
+For testing only: a small always-on-top **Scale Monitor** window opens next to the main window when running `npm run test-win` / `test-mac`, or with `SHOW_MONITOR=1` (PowerShell: `$env:SHOW_MONITOR=1; npm start`). It does not open in a normal `npm start` or the installed app. It shows the current weight and `ST`/`US` status at the top, and a scrolling log of what's happening: scale found / port open, each new raw line from the scale (`RX`), each change sent to the page (`-> UI`), stable/unstable transitions, and errors. It keeps the last 500 lines; **Clear** empties it. Closing the main window closes the monitor too.
 
 ### Safety behavior
 
@@ -58,7 +62,7 @@ npm run test-mac   # macOS   (NODE_ENV=DEV)
 | Variable | Purpose |
 |---|---|
 | `NODE_ENV` | `DEV` / `WINDEV` load `localhost:3000` with DevTools; anything else loads production |
-| `stableTimer` | ms a reading must hold steady before it's marked stable (default `1000`) |
+| `SHOW_MONITOR` | `1` opens the Scale Monitor window outside DEV/WINDEV |
 | `GH_TOKEN` | GitHub token with `repo` scope, needed only for `npm run publish` |
 
 ### Logs
@@ -86,6 +90,8 @@ Installed copies check for updates on launch and prompt the user to download and
 
 ```
 main.js          Main process: window, serial port, parsing, auto-update
+monitor.html     Monitor window UI (live weight + event log)
+monitor-preload.js  Bridges log events from main to the monitor window
 renderer.js      Unused (legacy test renderer; the real UI is the OMS page)
 WeighStation.bat Launch helper
 assets/icons/    App icons
